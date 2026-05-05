@@ -26,6 +26,17 @@ pub struct ForgeConfig {
 pub struct RepoConfig {
     /// Base branch override (e.g. "origin/main"). Auto-detected if not set.
     pub base: Option<String>,
+    /// Branch name pattern. Placeholders: $username, $subject
+    /// Default: "pgit/$username/$subject"
+    #[serde(default = "default_branch_pattern")]
+    pub branch: String,
+    /// Create new PRs as draft.
+    #[serde(default)]
+    pub draft: bool,
+}
+
+fn default_branch_pattern() -> String {
+    "pgit/$username/$subject".to_string()
 }
 
 impl Config {
@@ -118,7 +129,11 @@ pub fn run_setup(repo_root: &Path) -> Result<Config> {
 
     let config = Config {
         forge: ForgeConfig { forge_type, submit_cmd },
-        repo: RepoConfig { base },
+        repo: RepoConfig {
+            base,
+            branch: default_branch_pattern(),
+            draft: false,
+        },
     };
 
     config.save(repo_root)?;
@@ -261,6 +276,8 @@ mod tests {
             },
             repo: RepoConfig {
                 base: Some("origin/develop".to_string()),
+                branch: "pgit/$username/$subject".to_string(),
+                draft: false,
             },
         };
 
@@ -268,6 +285,7 @@ mod tests {
         let loaded = Config::load(&dir).expect("should load");
         assert_eq!(loaded.forge.forge_type, "gitlab");
         assert_eq!(loaded.repo.base, Some("origin/develop".to_string()));
+        assert_eq!(loaded.repo.branch, "pgit/$username/$subject");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -282,13 +300,42 @@ mod tests {
                 forge_type: "custom".to_string(),
                 submit_cmd: Some("arc diff HEAD^".to_string()),
             },
-            repo: RepoConfig { base: None },
+            repo: RepoConfig {
+                base: None,
+                branch: "pgit/$username/$subject".to_string(),
+                draft: false,
+            },
         };
 
         config.save(&dir).unwrap();
         let loaded = Config::load(&dir).expect("should load");
         assert_eq!(loaded.forge.forge_type, "custom");
         assert_eq!(loaded.forge.submit_cmd, Some("arc diff HEAD^".to_string()));
+        assert_eq!(loaded.repo.branch, "pgit/$username/$subject");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_round_trip_draft() {
+        let dir = PathBuf::from(std::env::temp_dir()).join("pgit-test-config-draft");
+        let _ = std::fs::create_dir_all(&dir);
+
+        let config = Config {
+            forge: ForgeConfig {
+                forge_type: "github".to_string(),
+                submit_cmd: None,
+            },
+            repo: RepoConfig {
+                base: None,
+                branch: "pgit/$username/$subject".to_string(),
+                draft: true,
+            },
+        };
+
+        config.save(&dir).unwrap();
+        let loaded = Config::load(&dir).expect("should load");
+        assert!(loaded.repo.draft);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

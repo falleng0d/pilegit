@@ -80,20 +80,26 @@ impl Forge for Gitea {
 
     fn submit(
         &self, repo: &Repo, hash: &str, subject: &str,
-        base: &str, body: &str,
+        base: &str, body: &str, branch: Option<&str>, title: Option<&str>, draft: bool,
     ) -> Result<String> {
         let slug = repo_slug(repo)
             .ok_or_else(|| eyre!("Could not detect owner/repo from git remote"))?;
-        let branch_name = repo.make_pgit_branch_name(subject);
+        let branch_name = branch.map(String::from).unwrap_or_else(|| repo.make_pgit_branch_name(subject));
+        let title = title.unwrap_or(subject);
 
         repo.force_update_and_push(&branch_name, hash)?;
 
+        let mut args = vec!["pr", "create",
+            "--repo", &slug,
+            "--head", &branch_name, "--base", base,
+            "--title", title, "--description", body];
+        if draft {
+            args.push("--draft");
+        }
+
         let create = Command::new("tea")
             .current_dir(&repo.workdir)
-            .args(["pr", "create",
-                "--repo", &slug,
-                "--head", &branch_name, "--base", base,
-                "--title", subject, "--description", body])
+            .args(args)
             .output();
 
         match create {

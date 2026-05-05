@@ -14,21 +14,25 @@ impl Forge for GitHub {
 
     fn submit(
         &self, repo: &Repo, hash: &str, subject: &str,
-        base: &str, body: &str,
+        base: &str, body: &str, branch: Option<&str>, title: Option<&str>, draft: bool,
     ) -> Result<String> {
-        let branch = repo.get_current_branch()?;
-        let branch_name = repo.make_pgit_branch_name(subject);
+        let current = repo.get_current_branch()?;
+        let branch_name = branch.map(String::from).unwrap_or_else(|| repo.make_pgit_branch_name(subject));
+        let title = title.unwrap_or(subject);
 
         repo.force_update_and_push(&branch_name, hash)?;
 
+        let mut args = vec!["pr", "create", "--head", &branch_name, "--base", base, "--title", title, "--body", body];
+        if draft {
+            args.push("--draft");
+        }
+
         let create = Command::new("gh")
             .current_dir(&repo.workdir)
-            .args(["pr", "create",
-                "--head", &branch_name, "--base", base,
-                "--title", subject, "--body", body])
+            .args(args)
             .output()?;
 
-        let _ = repo.git_pub(&["checkout", "--quiet", &branch]);
+        let _ = repo.git_pub(&["checkout", "--quiet", &current]);
 
         if create.status.success() {
             let url = String::from_utf8_lossy(&create.stdout).trim().to_string();

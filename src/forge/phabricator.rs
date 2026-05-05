@@ -27,10 +27,10 @@ impl Forge for Phabricator {
 
     fn submit(
         &self, repo: &Repo, hash: &str, subject: &str,
-        _base: &str, _body: &str,
+        _base: &str, _body: &str, _branch: Option<&str>, _title: Option<&str>, _draft: bool,
     ) -> Result<String> {
         let short = &hash[..7.min(hash.len())];
-        let branch_name = repo.make_pgit_branch_name(subject);
+        let branch_name = _branch.map(String::from).unwrap_or_else(|| repo.make_pgit_branch_name(subject));
 
         // Pause rebase at the target commit
         match repo.rebase_edit_commit(short) {

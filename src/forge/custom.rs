@@ -24,7 +24,7 @@ impl Forge for Custom {
 
     fn submit(
         &self, repo: &Repo, hash: &str, subject: &str,
-        _base: &str, body: &str,
+        _base: &str, body: &str, _branch: Option<&str>, _title: Option<&str>, _draft: bool,
     ) -> Result<String> {
         // Write message to temp file for {message_file} placeholder
         let msg_file = std::env::temp_dir()
@@ -58,7 +58,7 @@ impl Forge for Custom {
     fn update(
         &self, repo: &Repo, hash: &str, subject: &str, base: &str,
     ) -> Result<String> {
-        self.submit(repo, hash, subject, base, "")
+        self.submit(repo, hash, subject, base, "", None, None, false)
     }
 
     fn list_open(&self, _repo: &Repo) -> (HashMap<String, u32>, bool) {

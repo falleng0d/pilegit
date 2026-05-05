@@ -15,9 +15,10 @@ use crate::git::ops::Repo;
 /// Trait for code review platform integrations.
 pub trait Forge {
     /// Submit a new PR/MR/revision for a commit.
+    /// If branch is Some, use it instead of auto-generated name.
     fn submit(
         &self, repo: &Repo, hash: &str, subject: &str,
-        base: &str, body: &str,
+        base: &str, body: &str, branch: Option<&str>, title: Option<&str>, draft: bool,
     ) -> Result<String>;
 
     /// Update an existing PR/MR/revision (force-push + update base).

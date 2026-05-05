@@ -50,7 +50,11 @@ pub fn run() -> Result<()> {
                 forge_type: "github".to_string(),
                 submit_cmd: None,
             },
-            repo: crate::core::config::RepoConfig { base: None },
+            repo: crate::core::config::RepoConfig {
+                base: None,
+                branch: "pgit/$username/$subject".to_string(),
+                draft: false,
+            },
         });
     let f = forge::create_forge(&config);
 
@@ -433,27 +437,32 @@ fn handle_submit_commit(
     let short = &hash[..7.min(hash.len())];
 
     let repo = Repo::open()?;
+    let needs_editor = app.forge.needs_description_editor();
+    let draft = Config::load(&repo.workdir).map(|c| c.repo.draft).unwrap_or(false);
 
-    // Safety check: if a remote branch exists and differs from what pgit
-    // last pushed (saved in state file), block to prevent overwriting
-    let _ = repo.fetch_origin();
     let branch_name = repo.make_pgit_branch_name(subject);
-    let remote = format!("origin/{}", branch_name);
-    let remote_hash = repo.git_pub(&["rev-parse", &remote]).ok()
-        .map(|h| h.trim().to_string());
-    let saved = repo.read_sync_state();
-    let saved_hash = saved.get(&branch_name).cloned();
-    if let (Some(rh), Some(sh)) = (&remote_hash, &saved_hash) {
-        if rh != sh {
-            println!();
-            println!("  \x1b[1;31m⚠ Remote branch has newer changes that would be overwritten.\x1b[0m");
-            println!();
-            println!("  Press \x1b[1;32mP\x1b[0m to pull remote changes first.");
-            println!();
-            println!("  Press \x1b[1;32mEnter\x1b[0m to return.");
-            wait_for_enter()?;
-            app.notify("Submit aborted — remote has newer changes. Press P to pull.");
-            return Ok(());
+
+    if !needs_editor {
+        // Safety check: if a remote branch exists and differs from what pgit
+        // last pushed (saved in state file), block to prevent overwriting
+        let _ = repo.fetch_origin();
+        let remote = format!("origin/{}", branch_name);
+        let remote_hash = repo.git_pub(&["rev-parse", &remote]).ok()
+            .map(|h| h.trim().to_string());
+        let saved = repo.read_sync_state();
+        let saved_hash = saved.get(&branch_name).cloned();
+        if let (Some(rh), Some(sh)) = (&remote_hash, &saved_hash) {
+            if rh != sh {
+                println!();
+                println!("  \x1b[1;31m⚠ Remote branch has newer changes that would be overwritten.\x1b[0m");
+                println!();
+                println!("  Press \x1b[1;32mP\x1b[0m to pull remote changes first.");
+                println!();
+                println!("  Press \x1b[1;32mEnter\x1b[0m to return.");
+                wait_for_enter()?;
+                app.notify("Submit aborted — remote has newer changes. Press P to pull.");
+                return Ok(());
+            }
         }
     }
 
@@ -462,13 +471,13 @@ fn handle_submit_commit(
         &app.stack.patches, cursor_index, &open_prs, gh_avail,
     );
 
-    if !app.forge.needs_description_editor() {
+    if !needs_editor {
         // Platform has its own editor (e.g. arc diff) — run directly
         clear_screen();
         println!();
         println!("  \x1b[1;36m▸ Submitting: {}\x1b[0m", subject);
         println!();
-        match app.forge.submit(&repo, hash, subject, &base, "") {
+        match app.forge.submit(&repo, hash, subject, &base, "", None, None, draft) {
             Ok(out) => {
                 println!();
                 println!("  \x1b[32m✓ {}\x1b[0m", out);
@@ -489,13 +498,17 @@ fn handle_submit_commit(
     }
 
     // Open pilegit's editor for PR description
-    let template = format!("## Description\n\n{}\n\n## Test Plan\n\n\n", subject);
+    let template = format!(
+        "---\nbranch: {}\ntitle: {}\n---\n\n## Description\n\n{}\n\n## Test Plan\n\n\n",
+        branch_name, subject, subject
+    );
 
     let tmp_path = std::env::temp_dir().join(format!("pgit-pr-msg-{}.txt", std::process::id()));
     std::fs::write(&tmp_path, &template)?;
 
     let editor = get_editor();
     print_box("36", &format!("pilegit: submit {}", short), &[
+        "Edit the frontmatter branch/title if needed.",
         "Write your PR description.",
         "",
         &format!("  Editor: \x1b[1;33m{}\x1b[0m", editor),
@@ -512,13 +525,35 @@ fn handle_submit_commit(
 
     match status {
         Ok(s) if s.success() => {
-            let body = std::fs::read_to_string(&tmp_path)?;
+            let content = std::fs::read_to_string(&tmp_path)?;
             let _ = std::fs::remove_file(&tmp_path);
-            let body = body.trim().to_string();
 
-            if body.is_empty() {
+            let (body, custom_branch, custom_title) = parse_submit_frontmatter(&content);
+            let final_branch = custom_branch.as_deref().unwrap_or(&branch_name);
+            let final_title = custom_title.as_deref().unwrap_or(subject);
+
+            if body.trim().is_empty() {
                 app.notify("Empty description — submit cancelled.");
                 return Ok(());
+            }
+
+            let remote = format!("origin/{}", final_branch);
+            let remote_hash = repo.git_pub(&["rev-parse", &remote]).ok()
+                .map(|h| h.trim().to_string());
+            let saved = repo.read_sync_state();
+            let saved_hash = saved.get(final_branch).cloned();
+            if let (Some(rh), Some(sh)) = (&remote_hash, &saved_hash) {
+                if rh != sh {
+                    println!();
+                    println!("  \x1b[1;31m⚠ Remote branch has newer changes that would be overwritten.\x1b[0m");
+                    println!();
+                    println!("  Press \x1b[1;32mP\x1b[0m to pull remote changes first.");
+                    println!();
+                    println!("  Press \x1b[1;32mEnter\x1b[0m to return.");
+                    wait_for_enter()?;
+                    app.notify("Submit aborted — remote has newer changes. Press P to pull.");
+                    return Ok(());
+                }
             }
 
             clear_screen();
@@ -527,7 +562,7 @@ fn handle_submit_commit(
             println!();
             println!("    \x1b[33mPushing branch and creating PR...\x1b[0m");
 
-            match app.forge.submit(&repo, hash, subject, &base, &body) {
+            match app.forge.submit(&repo, hash, subject, &base, &body, Some(final_branch), Some(final_title), draft) {
                 Ok(out) => {
                     println!();
                     println!("  \x1b[32m✓ {}\x1b[0m", out);
@@ -1198,5 +1233,75 @@ fn handle_rebase_conflict(app: &mut App) -> Result<()> {
                 println!("  Press 'c' to continue or 'a' to abort.");
             }
         }
+    }
+}
+
+fn parse_submit_frontmatter(content: &str) -> (String, Option<String>, Option<String>) {
+    let mut lines = content.lines();
+    if lines.next().map(|l| l.trim()) != Some("---") {
+        return (content.trim().to_string(), None, None);
+    }
+
+    let mut branch = None;
+    let mut title = None;
+    let mut body_start = None;
+    let mut line_count = 1;
+
+    for line in lines {
+        line_count += 1;
+        if line.trim() == "---" {
+            body_start = Some(line_count + 1);
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("branch:") {
+            let value = rest.trim();
+            if !value.is_empty() {
+                branch = Some(value.to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("title:") {
+            let value = rest.trim();
+            if !value.is_empty() {
+                title = Some(value.to_string());
+            }
+        }
+    }
+
+    let Some(start_line) = body_start else {
+        return (content.trim().to_string(), branch, title);
+    };
+
+    let body = content
+        .lines()
+        .skip(start_line - 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+
+    (body, branch, title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_submit_frontmatter;
+
+    #[test]
+    fn parses_submit_frontmatter() {
+        let input = "---\nbranch: feature/alice/foo\ntitle: Better title\n---\n\n## Description\n\nHello\n";
+        let (body, branch, title) = parse_submit_frontmatter(input);
+        assert_eq!(branch.as_deref(), Some("feature/alice/foo"));
+        assert_eq!(title.as_deref(), Some("Better title"));
+        assert_eq!(body, "## Description\n\nHello");
+    }
+
+    #[test]
+    fn preserves_body_without_frontmatter() {
+        let input = "## Description\n\nHello\n";
+        let (body, branch, title) = parse_submit_frontmatter(input);
+        assert_eq!(branch, None);
+        assert_eq!(title, None);
+        assert_eq!(body, "## Description\n\nHello");
     }
 }

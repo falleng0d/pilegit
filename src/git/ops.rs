@@ -3,6 +3,7 @@ use std::process::Command;
 
 use color_eyre::{eyre::eyre, Result};
 
+use crate::core::config::Config;
 use crate::core::stack::{PatchEntry, PatchStatus};
 
 /// Wrapper around a git repository.
@@ -400,6 +401,7 @@ impl Repo {
     /// Includes the git username to avoid conflicts with other pgit users.
     /// Does NOT include the hash so the name stays the same when the commit
     /// is edited/amended — allowing `git push -f` to update an existing PR.
+    /// Uses config pattern if available, otherwise defaults to `pgit/$username/$subject`.
     pub fn make_pgit_branch_name(&self, subject: &str) -> String {
         let user = self.get_pgit_username();
         let sanitized: String = subject
@@ -407,8 +409,16 @@ impl Repo {
             .map(|c| if c.is_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
             .collect();
         let sanitized = sanitized.trim_matches('-');
-        let truncated = &sanitized[..50.min(sanitized.len())];
-        format!("pgit/{}/{}", user, truncated.trim_end_matches('-'))
+        let subject_truncated = &sanitized[..50.min(sanitized.len())];
+        let subject_clean = subject_truncated.trim_end_matches('-');
+
+        let pattern = Config::load(&self.workdir)
+            .map(|c| c.repo.branch.clone())
+            .unwrap_or_else(|| "pgit/$username/$subject".to_string());
+
+        pattern
+            .replace("$username", &user)
+            .replace("$subject", subject_clean)
     }
 
     /// Get a short, sanitized username for branch naming.
